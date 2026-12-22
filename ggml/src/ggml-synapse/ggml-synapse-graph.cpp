@@ -5702,7 +5702,10 @@ bool lowerer::lower_gdn_chunked(const ggml_tensor * n, const opnd & oq, const op
     {
         const uint64_t ne = uS * uS * unv;
         int src = os.lt;
-        if (!(os.off == 0 && p.lts[os.lt].dims == 1 && p.lts[os.lt].sz[0] == ne)) {
+        // a native transpose cannot take an ordering token: when the state's base was written in
+        // this graph (build_rs moves the gathered states into the cache), read it through a
+        // custom copy, which can
+        if (!(os.off == 0 && p.lts[os.lt].dims == 1 && p.lts[os.lt].sz[0] == ne) || last_write_tok.count(base_of(os.lt))) {
             src = new_lt(syn_type_single, { ne });
             params_t pr;
             pr.i(nmem_for(S * nv * ((S + 127) / 128), 8)).i(S).i(S * nv).i(1).i(1).i(os.off).i(1).i(S).i(0).i(0);

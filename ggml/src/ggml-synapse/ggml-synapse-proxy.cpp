@@ -1381,6 +1381,10 @@ static bool proxy_dev_offload_op(ggml_backend_dev_t dev, const ggml_tensor * op)
     if (op->op == GGML_OP_GET_ROWS) {
         return false;
     }
+    // a synthetic probe (llama_moe_cache::offloads) has no src tensors: answer by shape only
+    if (op->src[0] == nullptr) {
+        return op->ne[1] >= 32;
+    }
     return ggml_synapse_supports_op(dev, op) && op->ne[1] >= 32;
 }
 
