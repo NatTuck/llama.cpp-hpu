@@ -1085,7 +1085,8 @@ uint32_t llama_ubatch_pad_size(uint32_t mode, uint32_t n_tokens, uint32_t n_ubat
 
 uint32_t llama_batch_allocr::n_pad_for(const std::vector<int32_t> & idxs, uint32_t n_ubatch) const {
     // token ubatches of a single sequence only
-    if (pad_mode == 0 || idxs.size() <= 1 || !batch.token || batch.embd || !state_vec.empty()) {
+    if (pad_mode == 0 || idxs.size() <= 1 || !batch.token || batch.embd || !state_vec.empty() ||
+        !span.empty() || !attn_scope.empty()) {
         return 0;
     }
 

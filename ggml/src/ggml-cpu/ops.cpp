@@ -4454,6 +4454,22 @@ void ggml_compute_forward_rms_norm(
             {
                 ggml_compute_forward_rms_norm_f32<GGML_RMS_NORM_FUSE_OP_NONE>(params, dst);
             } break;
+        case GGML_TYPE_F16:
+            {
+                float eps;
+                memcpy(&eps, dst->op_params, sizeof(float));
+                GGML_ASSERT(eps >= 0.0f);
+
+                ggml_compute_forward_rows_via_f32(params, dst, [eps](float * y, const float * x, int64_t n) {
+                    ggml_float sum = 0.0;
+                    for (int64_t i = 0; i < n; i++) {
+                        sum += (ggml_float)(x[i] * x[i]);
+                    }
+                    const float mean = sum/n;
+                    memcpy(y, x, n * sizeof(float));
+                    ggml_vec_scale_f32(n, y, 1.0f/sqrtf(mean + eps));
+                });
+            } break;
         case GGML_TYPE_BF16:
             {
                 ggml_compute_forward_rms_norm_bf16(params, dst);

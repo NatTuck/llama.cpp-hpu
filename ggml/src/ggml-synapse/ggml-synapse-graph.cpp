@@ -2108,7 +2108,7 @@ bool lowerer::lower_group_norm(const ggml_tensor * n) {
     return end_out(n, out);
 }
 
-/* DIAG / TRI / DIAG_MASK_INF. */
+/* DIAG / TRI. */
 bool lowerer::lower_diag_tri(const ggml_tensor * n) {
     opnd oa;
     if (!get(n->src[0], oa)) {
@@ -4086,6 +4086,7 @@ bool lowerer::lower_node(const ggml_tensor * n) {
             return lower_group_norm(n);
         case GGML_OP_DIAG:
         case GGML_OP_TRI:
+            return lower_diag_tri(n);
         case GGML_OP_SOLVE_TRI:
             return lower_solve_tri(n);
         case GGML_OP_IM2COL:
@@ -5704,7 +5705,7 @@ bool lowerer::lower_gdn_chunked(const ggml_tensor * n, const opnd & oq, const op
         int src = os.lt;
         // a native transpose cannot take an ordering token: when the state's base was written in
         // this graph (build_rs moves the gathered states into the cache), read it through a
-        // custom copy, which can
+        // custom copy, which takes the token
         if (!(os.off == 0 && p.lts[os.lt].dims == 1 && p.lts[os.lt].sz[0] == ne) || last_write_tok.count(base_of(os.lt))) {
             src = new_lt(syn_type_single, { ne });
             params_t pr;

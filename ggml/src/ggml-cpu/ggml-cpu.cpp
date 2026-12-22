@@ -524,20 +524,22 @@ static bool ggml_backend_cpu_device_supports_op(ggml_backend_dev_t dev, const st
             // a BF16 src1 only with a BF16 src0 and result (no F32 + BF16 kernel yet, e.g. for a residual add)
             return src1->type != GGML_TYPE_BF16 || (src0->type == GGML_TYPE_BF16 && op->type == GGML_TYPE_BF16);
         case GGML_OP_RMS_NORM:
-            return (src0->type == GGML_TYPE_F32 || src0->type == GGML_TYPE_BF16) && op->type == src0->type;
+            return (src0->type == GGML_TYPE_F32 || src0->type == GGML_TYPE_F16 || src0->type == GGML_TYPE_BF16) && op->type == src0->type;
         case GGML_OP_SSM_CONV:
             return (src0->type == GGML_TYPE_F32 || src0->type == GGML_TYPE_BF16) && op->type == src0->type &&
                    src1->type == GGML_TYPE_F32;
+        case GGML_OP_SUM_ROWS:
+        case GGML_OP_NORM:
+        case GGML_OP_L2_NORM:
+            // widening: F16 / BF16 rows go through the F32 row kernels
+            return (src0->type == GGML_TYPE_F32 || src0->type == GGML_TYPE_F16 || src0->type == GGML_TYPE_BF16) && op->type == src0->type;
         case GGML_OP_SOFT_MAX:
         case GGML_OP_ARGSORT:
         case GGML_OP_TOP_K:
-        case GGML_OP_SUM_ROWS:
         case GGML_OP_MEAN:
         case GGML_OP_ARGMAX:
         case GGML_OP_REPEAT_BACK:
-        case GGML_OP_NORM:
         case GGML_OP_GROUP_NORM:
-        case GGML_OP_L2_NORM:
         case GGML_OP_PAD:
         case GGML_OP_ROLL:
         case GGML_OP_TIMESTEP_EMBEDDING:

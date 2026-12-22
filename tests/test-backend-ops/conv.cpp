@@ -586,6 +586,8 @@ void add_eval_cases_conv(std::vector<std::unique_ptr<test_case>> & test_cases) {
                 test_cases.emplace_back(new test_pool1d(pool_type, type_input, { iw, 3, 2, 1 }, (int) iw, (int) iw, 0));
                 test_cases.emplace_back(new test_pool1d(pool_type, type_input, { iw, 1024, 1, 1 }, (int) iw, (int) iw, 0));
             }
+            // SYNAPSE general pool 1D: width 5, k = 3, s = 2, p = 1
+            test_cases.emplace_back(new test_pool1d(pool_type, type_input, { 5, 3, 2, 1 }, 3, 2, 1));
         }
     }
 
@@ -1004,6 +1006,12 @@ void add_eval_cases_conv(std::vector<std::unique_ptr<test_case>> & test_cases) {
         test_cases.emplace_back(new test_conv_transpose_2d({129, 63, 35, 1}, {3, 3, 48, 35}, 1, kernel_type));
         test_cases.emplace_back(new test_conv_transpose_2d({10, 10, 9, 2}, {3, 3, 1, 9}, 2, kernel_type)); // for multiple batches
     }
+
+    // SYNAPSE conv_transpose boundary: overlap (kernel > stride) and stride gaps (kernel < stride)
+    test_cases.emplace_back(new test_conv_transpose_1d({7, 3, 1, 1}, {5, 2, 3, 1}, 2, 0, 1));   // K=5 s=2: overlap
+    test_cases.emplace_back(new test_conv_transpose_1d({7, 3, 1, 1}, {2, 2, 3, 1}, 3, 0, 1));   // K=2 s=3: gaps
+    test_cases.emplace_back(new test_conv_transpose_2d({7, 7, 3, 1}, {5, 5, 1, 3}, 2, GGML_TYPE_F32)); // overlap
+    test_cases.emplace_back(new test_conv_transpose_2d({7, 7, 3, 1}, {2, 2, 1, 3}, 3, GGML_TYPE_F32)); // gaps
 }
 #ifdef _MSC_VER
 #pragma optimize("", on)

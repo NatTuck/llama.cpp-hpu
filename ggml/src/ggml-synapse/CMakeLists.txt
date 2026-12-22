@@ -344,7 +344,6 @@ set(TPC_KERNELS
     "syn_groupnorm|syn_groupnorm_f32.c|"
     "syn_diag|syn_diag_f32.c|-DDIAG"
     "syn_tri|syn_diag_f32.c|-DTRI"
-    "syn_mask|syn_diag_f32.c|-DMASK"
     "syn_solve_tri|syn_solve_tri_f32.c|"
 )
 
