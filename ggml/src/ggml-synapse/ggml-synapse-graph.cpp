@@ -1606,7 +1606,6 @@ struct lowerer {
     bool lower_set_acc(const ggml_tensor * n);
     bool lower_cpy_quant(const ggml_tensor * n);
     bool lower_cpy_dq(const ggml_tensor * n);
-    bool lower_add1(const ggml_tensor * n);
     bool lower_count_equal(const ggml_tensor * n);
     bool lower_group_norm(const ggml_tensor * n);
     bool lower_diag_tri(const ggml_tensor * n);
@@ -2035,27 +2034,6 @@ bool lowerer::lower_set_acc(const ggml_tensor * n) {
     return true;
 }
 
-/* ADD1: the ADD lowering with a scalar src1 (broadcast over dim 0). */
-bool lowerer::lower_add1(const ggml_tensor * n) {
-    opnd oa;
-    if (!get_f32(n->src[0], oa)) {
-        return false;
-    }
-    opnd ob;
-    // src1 is a scalar (or a one-element-per-row tensor): read it as a broadcast operand
-    if (!get_f32(n->src[1], ob)) {
-        return false;
-    }
-    const int out = begin_out32(n);
-    const int64_t rows = n->ne[1] * n->ne[2] * n->ne[3];
-    params_t pr;
-    pr.i(nmem_for(rows * ((n->ne[0] + 63) / 64), 8)).i(0).i(n->ne[0]).i(n->ne[1]).i(n->ne[2]).i(n->ne[3])
-      .i(oa.off).i(oa.nb[1]).i(oa.nb[2]).i(oa.nb[3])
-      .i(ob.off).i(0).i(0).i(0).i(1).i(0);
-    add_node("syn_binary_f32", { oa.lt, ob.lt }, { out }, pr);
-    return end_out32(n, out);
-}
-
 /* COUNT_EQUAL: I32 same-shape inputs, I64 scalar output (two I32 words). */
 bool lowerer::lower_count_equal(const ggml_tensor * n) {
     const ggml_tensor * a = n->src[0];
@@ -2130,7 +2108,7 @@ bool lowerer::lower_group_norm(const ggml_tensor * n) {
     return end_out(n, out);
 }
 
-/* DIAG / TRI / DIAG_MASK_INF. */
+/* DIAG / TRI. */
 bool lowerer::lower_diag_tri(const ggml_tensor * n) {
     opnd oa;
     if (!get(n->src[0], oa)) {
@@ -2162,16 +2140,7 @@ bool lowerer::lower_diag_tri(const ggml_tensor * n) {
         add_node("syn_tri_f32", { oa.lt }, { out }, pr);
         return end_out(n, out);
     }
-    // GGML_OP_DIAG_MASK_INF: n_past from op param 0
-    const int n_past = ggml_get_op_params_i32(n, 0);
-    if (n_past < 0 || n->src[0]->ne[1] != n->ne[1]) {
-        return fail("diag_mask shape: %s", n);
-    }
-    params_t pr;
-    pr.i(nmem_for(rows * ((n->ne[0] + 63) / 64), 8)).i(n->ne[0]).i(n->ne[2]).i(n->ne[3])
-      .i(oa.off).i(oa.nb[1]).i(oa.nb[2]).i(oa.nb[3]).i(n_past);
-    add_node("syn_mask_f32", { oa.lt }, { out }, pr);
-    return end_out(n, out);
+    return fail("diag/tri op: %s", n);
 }
 
 /* SOLVE_TRI: contiguous F32 A {N, N, B2, B3}, B {K, N, B2, B3}, lower / left / non-unit. */
@@ -4111,15 +4080,12 @@ bool lowerer::lower_node(const ggml_tensor * n) {
         case GGML_OP_SET:
         case GGML_OP_ACC:
             return lower_set_acc(n);
-        case GGML_OP_ADD1:
-            return lower_add1(n);
         case GGML_OP_COUNT_EQUAL:
             return lower_count_equal(n);
         case GGML_OP_GROUP_NORM:
             return lower_group_norm(n);
         case GGML_OP_DIAG:
         case GGML_OP_TRI:
-        case GGML_OP_DIAG_MASK_INF:
             return lower_diag_tri(n);
         case GGML_OP_SOLVE_TRI:
             return lower_solve_tri(n);
@@ -5737,7 +5703,10 @@ bool lowerer::lower_gdn_chunked(const ggml_tensor * n, const opnd & oq, const op
     {
         const uint64_t ne = uS * uS * unv;
         int src = os.lt;
-        if (!(os.off == 0 && p.lts[os.lt].dims == 1 && p.lts[os.lt].sz[0] == ne)) {
+        // a native transpose cannot take an ordering token: when the state's base was written in
+        // this graph (build_rs moves the gathered states into the cache), read it through a
+        // custom copy, which takes the token
+        if (!(os.off == 0 && p.lts[os.lt].dims == 1 && p.lts[os.lt].sz[0] == ne) || last_write_tok.count(base_of(os.lt))) {
             src = new_lt(syn_type_single, { ne });
             params_t pr;
             pr.i(nmem_for(S * nv * ((S + 127) / 128), 8)).i(S).i(S * nv).i(1).i(1).i(os.off).i(1).i(S).i(0).i(0);
@@ -8269,11 +8238,6 @@ static bool supports_op_impl(ggml_backend_dev_t dev, const ggml_tensor * op) {
                    rows_contig(s1) && ggml_nelements(s1) <= ggml_nelements(op);
         }
 
-        case GGML_OP_ADD1:
-            // shares the ADD lowering with a scalar src1 (broadcast over dim 0); same types
-            return flt(op) && op->type == s0->type && s1->type == op->type && ggml_nelements(s1) == 1 &&
-                   rows_contig(s0) && rows_contig(s1);
-
         case GGML_OP_COUNT_EQUAL:
             return op->type == GGML_TYPE_I64 && s0->type == GGML_TYPE_I32 && s1->type == GGML_TYPE_I32 &&
                    ggml_are_same_shape(s0, s1);
@@ -8289,9 +8253,6 @@ static bool supports_op_impl(ggml_backend_dev_t dev, const ggml_tensor * op) {
         case GGML_OP_TRI:
             return f32(op) && f32(s0) && s0->ne[0] == s0->ne[1] && op->ne[0] == s0->ne[0] &&
                    ggml_get_op_params_i32(op, 0) >= 0 && ggml_get_op_params_i32(op, 0) <= 3;
-
-        case GGML_OP_DIAG_MASK_INF:
-            return f32(op) && f32(s0) && ggml_are_same_shape(s0, op) && ggml_get_op_params_i32(op, 0) >= 0;
 
         case GGML_OP_SOLVE_TRI:
             return f32(op) && f32(s0) && f32(s1) && s0->ne[0] == s0->ne[1] && s0->ne[1] == s1->ne[1] &&
