@@ -877,7 +877,7 @@ struct test_fa_kv_write : public test_case {
         if (sinks) {
             ggml_tensor * sk = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, nh*nr2);
             ggml_set_name(sk, "sinks");
-            ggml_flash_attn_ext_add_sinks(out, sk);
+            ggml_flash_attn_ext_set_sinks(out, sk);
         }
         ggml_set_name(out, "out");
 

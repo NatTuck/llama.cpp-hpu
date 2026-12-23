@@ -119,7 +119,7 @@ int main(int argc, char ** argv) {
     }
     if (!cache_dir.empty()) {
         // before the backend registers: card workers inherit it
-        setenv("GGML_SYNAPSE_CACHE", cache_dir.c_str(), 1);
+        common_set_env("GGML_SYNAPSE_CACHE", cache_dir);
     }
 
     common_params params;
