@@ -758,6 +758,8 @@ struct lowerer {
     };
     std::unordered_map<const ggml_tensor *, hc_plan> hc_plans;   // keyed by the DSV4_HC_POST
     std::unordered_map<const ggml_tensor *, const ggml_tensor *> silu_scale;   // SILU -> its SCALE source
+    // elementwise chain: consumer unary node -> its producer unary node (one kernel, one intermediate in registers)
+    std::unordered_map<const ggml_tensor *, const ggml_tensor *> unary_chain;
     void plan_hc(const ggml_tensor * n);
     std::unordered_map<std::string, int> rope_tables;
     struct gate_plan {
@@ -1738,6 +1740,30 @@ static int unaryx_code(const ggml_tensor * n) {
         case GGML_UNARY_OP_TRUNC:       return 12;
         case GGML_UNARY_OP_XIELU:       return 17;
         default:                        return -1;
+    }
+}
+
+/* syn_unary_f32 op code and its two float params for an elementwise node; -1: not this kernel
+ * (unaryx ops use syn_unaryx_f32). Shared by the chain planner and the unary lowering. */
+static int unary_op_of(const ggml_tensor * n, float & f0, float & f1) {
+    f0 = 0.0f;
+    f1 = 0.0f;
+    switch (n->op) {
+        case GGML_OP_FILL:
+            f0 = ggml_get_op_params_f32(n, 0);
+            return 12;
+        case GGML_OP_SCALE:
+            f0 = ggml_get_op_params_f32(n, 0);
+            f1 = ggml_get_op_params_f32(n, 1);
+            return 8;
+        case GGML_OP_SQR:
+            return 9;
+        case GGML_OP_SQRT:
+            return 10;
+        case GGML_OP_UNARY:
+            return unary_code(n);
+        default:
+            return -1;
     }
 }
 
@@ -3024,6 +3050,18 @@ bool lowerer::lower_node(const ggml_tensor * n) {
                 code = 13;
                 f0 = ggml_get_op_params_f32(sc->second, 0);
             }
+            // elementwise chain: out = op(op2(a)) in one kernel (the producer is skipped, one fewer node)
+            int op2 = -1;
+            float g0 = 0.0f, g1 = 0.0f;
+            auto uc = unary_chain.find(n);
+            if (uc != unary_chain.end()) {
+                const ggml_tensor * p = uc->second;
+                op2 = unary_op_of(p, g0, g1);
+                ua = p->src[0];
+                if (op2 < 0) {
+                    return fail("elementwise chain: %s", n);
+                }
+            }
             opnd oa;
             if (!get_f32(ua, oa)) {
                 return false;
@@ -3041,7 +3079,7 @@ bool lowerer::lower_node(const ggml_tensor * n) {
             for (; kd < 4 && (n->ne[kd] == 1 || oa.nb[kd] == L); kd++) {
                 L *= n->ne[kd];
             }
-            bool flat = ne >= 65536 && L >= 256;
+            bool flat = op2 < 0 && ne >= 65536 && L >= 256;
             for (int d = kd; d < 4 && flat; d++) {
                 if (n->ne[d] == 1) {
                     continue;
@@ -3068,7 +3106,7 @@ bool lowerer::lower_node(const ggml_tensor * n) {
             merge_dim0(ne4, ms, 1);
             params_t pr;
             pr.i(nmem_for(ne4[1] * ne4[2] * ne4[3] * ((ne4[0] + 63) / 64), 8)).i(code).i(ne4[0]).i(ne4[1]).i(ne4[2]).i(ne4[3])
-              .i(oa.off).i(sa[1]).i(sa[2]).i(sa[3]).f(f0).f(f1);
+              .i(oa.off).i(sa[1]).i(sa[2]).i(sa[3]).f(f0).f(f1).i(op2).f(g0).f(g1);
             add_node(bf ? "syn_unary_bf_f32" : "syn_unary_f32", { oa.lt }, { out }, pr);
             GGML_UNUSED(rows);
             return end_out32(n, out);
@@ -8814,6 +8852,53 @@ void lowerer::plan_fusions() {
         if ((n->flags & GGML_TENSOR_FLAG_COMPUTE) && n->op == GGML_OP_DSV4_HC_POST && n->view_src == nullptr) {
             plan_hc(n);
         }
+    }
+    // elementwise chain: fuse a single-consumer unary node into its unary consumer (one kernel, one fewer
+    // node on the chain). Generic: both nodes are f32 syn_unary_f32 elementwise ops on the same element
+    // count; the producer is not an output, has no view, and its one consumer is a non-view unary node that
+    // is not already planned by another fusion (silu_scale / hc / router / norm).
+    static const bool no_ew_chain = getenv("GGML_SYNAPSE_NO_FUSE_EW_CHAIN") != nullptr;
+    for (int i = 0; i < cg->n_nodes && !no_ew_chain; i++) {
+        const ggml_tensor * n = cg->nodes[i];
+        if ((n->flags & GGML_TENSOR_FLAG_COMPUTE) == 0 || n->view_src || skip[n]) {
+            continue;
+        }
+        float cf0 = 0.0f, cf1 = 0.0f, pf0 = 0.0f, pf1 = 0.0f;
+        if (unary_op_of(n, cf0, cf1) < 0 || n->type != GGML_TYPE_F32) {
+            continue;
+        }
+        // this consumer must not already be handled by a specific fusion
+        if (silu_scale.count(n) || norm_plans.count(n) || gate_plans.count(n) || router_plans.count(n) ||
+            moe_sum_plans.count(n) || hc_plans.count(n) || setrows_pair.count(n) || unary_chain.count(n)) {
+            continue;
+        }
+        const ggml_tensor * p = n->src[0];
+        if (p->type != GGML_TYPE_F32 || p->view_src != nullptr || is_output[p] || skip[p] || !order.count(p)) {
+            continue;
+        }
+        if (unary_op_of(p, pf0, pf1) < 0 || pf0 == 12) {
+            continue;   // (a FILL producer is not worth chaining)
+        }
+        // one consumer only, and that consumer is this node
+        const auto & pc = cons[p];
+        if (pc.size() != 1 || pc[0] != n) {
+            continue;
+        }
+        // same shape (unary ops preserve shape; a broadcast/unary view would change it), and the chain's
+        // input must be dim-0 contiguous (the kernel reads a contiguous dim 0)
+        if (!ggml_are_same_shape(p, n)) {
+            continue;
+        }
+        if (p->src[0]->ne[0] > 1 && p->src[0]->nb[0] != sizeof(float)) {
+            continue;
+        }
+        // don't chain a node already absorbed by, or absorbing, another fusion
+        if (silu_scale.count(p) || norm_plans.count(p) || gate_plans.count(p) || router_plans.count(p) ||
+            moe_sum_plans.count(p) || hc_plans.count(p) || setrows_pair.count(p) || unary_chain.count(p)) {
+            continue;
+        }
+        unary_chain[n] = p;
+        skip[p] = true;
     }
 }
 
