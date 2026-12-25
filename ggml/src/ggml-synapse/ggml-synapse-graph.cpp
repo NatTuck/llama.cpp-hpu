@@ -8876,7 +8876,8 @@ void lowerer::plan_fusions() {
         if (p->type != GGML_TYPE_F32 || p->view_src != nullptr || is_output[p] || skip[p] || !order.count(p)) {
             continue;
         }
-        if (unary_op_of(p, pf0, pf1) < 0 || pf0 == 12) {
+        int pcode = unary_op_of(p, pf0, pf1);
+        if (pcode < 0 || pcode == 12 || !p->src[0]) {
             continue;   // (a FILL producer is not worth chaining)
         }
         // one consumer only, and that consumer is this node
