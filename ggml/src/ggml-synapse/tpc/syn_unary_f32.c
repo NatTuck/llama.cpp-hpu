@@ -3,6 +3,8 @@
 //     8 scale (a * f0 + f1), 9 sqr, 10 sqrt, 11 abs, 12 fill (f0), 13 silu(a * f0)
 // -DFLAT: rows of contiguous elements at a uniform stride.
 // -DFLAT -DOPC=<op>: the op fixed at build time.
+// The non-flat kernel takes op2 >= 0 for a fused two-op elementwise chain:
+//     out = op(op2(a), g0, g1) with op's f0, f1 (op2 < 0: plain op).
 // tensors: 0 a | 1 out
 #include "syn_common.h"
 
@@ -132,9 +134,25 @@ void main(tensor a, tensor dep, tensor out, int nmem, int op, int L, int nrows, 
     }
 }
 #else
+// one fused elementwise chain step: out = op(op2(x)) with op2 < 0 meaning no second op. Both ops go through
+// one unary_op call site (a second inlined copy exceeds the TPC loop-body instruction limit).
+static inline float64 unary_chain(int op, float64 x, float f0, float f1, int op2, float g0, float g1)
+{
+    float64 v = x;
+    #pragma unroll 1
+    for (int step = 0; step < 2; step++) {
+        const int o = step == 0 ? op2 : op;
+        if (o >= 0) {
+            v = unary_op(o, v, step == 0 ? g0 : f0, step == 0 ? g1 : f1);
+        }
+    }
+    return v;
+}
+
 void main(tensor a, tensor dep, tensor out,
           int nmem, int op, int ne0, int ne1, int ne2, int ne3,
-          int off0, int s01, int s02, int s03, float f0, float f1)
+          int off0, int s01, int s02, int s03, float f0, float f1,
+          int op2, float g0, float g1)
 {
     const int5 ioff = get_index_space_offset();
     const int5 iend = ioff + get_index_space_size();
@@ -156,7 +174,7 @@ void main(tensor a, tensor dep, tensor out,
         for (int it = i0; it < i1; it++) {
             const int e0 = ch << 6;
             const float64 x = ld_f32(a, off0 + r1 * s01 + r2 * s02 + r3 * s03 + e0);
-            const float64 v = unary_op(op, x, f0, f1);
+            const float64 v = unary_chain(op, x, f0, f1, op2, g0, g1);
             ST_OUT(out, r * ne0 + e0, v, ne0 - e0);
             if (++ch == nch) {
                 ch = 0;
